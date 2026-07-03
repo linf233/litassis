@@ -1864,6 +1864,30 @@ def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int =
     handler.wfile.write(body)
 
 
+def require_api_password(handler: SimpleHTTPRequestHandler, query: dict[str, list[str]] | None = None, payload: dict[str, Any] | None = None) -> bool:
+    expected_password = os.getenv("API_PASSWORD", "" ).strip()
+    if not expected_password:
+        return True
+
+    provided = None
+    if query is not None:
+        provided = str(query.get("password", [""])[0] or "").strip()
+    if not provided and payload is not None:
+        provided = str(payload.get("password") or payload.get("api_password") or "").strip()
+    if not provided:
+        auth_header = handler.headers.get("Authorization", "") or ""
+        if auth_header.startswith("Bearer "):
+            provided = auth_header[7:].strip()
+        elif auth_header.startswith("Password "):
+            provided = auth_header[9:].strip()
+        else:
+            provided = auth_header.strip()
+    if provided != expected_password:
+        json_response(handler, {"ok": False, "error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+        return False
+    return True
+
+
 class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -1877,6 +1901,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
         try:
             if path == "/api/status":
+                if not require_api_password(self, query=query):
+                    return
                 payload = {
                     "ok": True,
                     "config": {key: value for key, value in CONFIG.items() if "key" not in key.lower()},
@@ -1887,9 +1913,13 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                 }
                 json_response(self, payload)
             elif path == "/api/targets":
+                if not require_api_password(self, query=query):
+                    return
                 limit = int(query.get("limit", [0])[0] or 0)
                 json_response(self, serialize_targets(limit or None))
             elif path == "/api/deepseek/config":
+                if not require_api_password(self, query=query):
+                    return
                 json_response(
                     self,
                     {
@@ -1900,10 +1930,14 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                     },
                 )
             elif path == "/api/seed-hotspots":
+                if not require_api_password(self, query=query):
+                    return
                 targets = load_targets()
                 seeds = load_seed_hotspots()
                 json_response(self, {"items": seeds, "validation": validate_hotspots(seeds, targets)})
             elif path == "/api/hotspots":
+                if not require_api_password(self, query=query):
+                    return
                 output_path = ROOT / CONFIG["output_file"]
                 if output_path.exists():
                     items = json.loads(output_path.read_text(encoding="utf-8"))
@@ -1911,6 +1945,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                 else:
                     json_response(self, build_hotspots(use_seed=True))
             elif path == "/api/export":
+                if not require_api_password(self, query=query):
+                    return
                 output_path = ROOT / CONFIG["output_file"]
                 if not output_path.exists():
                     build_hotspots(use_seed=True)
@@ -1934,6 +1970,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
             body = self.rfile.read(length).decode("utf-8") if length else "{}"
             payload = json.loads(body or "{}")
             if parsed.path == "/api/run":
+                if not require_api_password(self, payload=payload):
+                    return
                 limit = int(payload.get("limit") or CONFIG["max_targets_per_run"])
                 use_seed = bool(payload.get("use_seed", False))
                 timeframe_months = int(payload.get("timeframe_months") or CONFIG.get("default_timeframe_months", 12))
@@ -1944,6 +1982,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                 else:
                     json_response(self, build_hotspots(limit=limit, use_seed=use_seed, timeframe_months=timeframe_months))
             elif parsed.path == "/api/paper/analyze":
+                if not require_api_password(self, payload=payload):
+                    return
                 topic = clean_text(str(payload.get("topic") or ""))
                 paper_payload = payload.get("paper") if isinstance(payload.get("paper"), dict) else payload
                 paper = paper_from_payload(paper_payload)
@@ -1952,6 +1992,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                 else:
                     json_response(self, deepseek_single_paper_analysis(topic, paper))
             elif parsed.path == "/api/deepseek/config":
+                if not require_api_password(self, payload=payload):
+                    return
                 api_key = str(payload.get("api_key") or "").strip()
                 base_url = str(payload.get("base_url") or "https://api.deepseek.com/chat/completions").strip()
                 model = str(payload.get("model") or "deepseek-chat").strip()
@@ -1973,6 +2015,8 @@ class LiteratureAssistantHandler(SimpleHTTPRequestHandler):
                     },
                 )
             elif parsed.path == "/api/validate":
+                if not require_api_password(self, payload=payload):
+                    return
                 hotspots = payload.get("items", [])
                 json_response(self, validate_hotspots(hotspots, load_targets()))
             else:
